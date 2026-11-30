@@ -121,9 +121,6 @@ pub(super) fn json_to_field_value(
                     .collect::<Result<Vec<_>, _>>()?,
                 _ => return Err("expected string or array of strings".into()),
             };
-            if !*multi && strings.len() > 1 {
-                return Err("single-select field accepts only one value".into());
-            }
             if !*allow_custom && !options.is_empty() {
                 for s in &strings {
                     if !options.iter().any(|o| o.value == *s) {
@@ -135,12 +132,15 @@ pub(super) fn json_to_field_value(
                     }
                 }
             }
-            // Single-select values travel as `FieldValue::String`, the shape
-            // adapters emit on read and the CLI/HTTP write paths send.
-            match (multi, strings.as_slice()) {
-                (false, [single]) => FieldValue::String(single.clone()),
-                (false, []) => return Err("single-select field requires a value".into()),
-                _ => FieldValue::Strings(strings),
+            if *multi {
+                FieldValue::Strings(strings)
+            } else {
+                // Single-select values travel as `FieldValue::String`, the
+                // shape adapters emit on read and the CLI/HTTP write paths send.
+                let [single]: [String; 1] = strings
+                    .try_into()
+                    .map_err(|_| "single-select field accepts exactly one value".to_string())?;
+                FieldValue::String(single)
             }
         }
         FieldKind::Checklist { .. } => {
@@ -229,7 +229,10 @@ mod tests {
             let v = json_to_field_value(&kind, &input).unwrap();
             assert!(matches!(v, Some(FieldValue::String(ref s)) if s == "open"));
         }
-        assert!(json_to_field_value(&kind, &json!([])).is_err());
+        for input in [json!([]), json!(["open", "open"])] {
+            let err = json_to_field_value(&kind, &input).unwrap_err();
+            assert!(err.contains("exactly one value"), "{err}");
+        }
     }
 
     #[test]
