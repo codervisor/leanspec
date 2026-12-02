@@ -97,7 +97,9 @@ pub fn error_code_to_status(code: ErrorCode) -> StatusCode {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiError {
-    pub error: StructuredApiError,
+    /// Boxed so `ApiResult`'s error tuple stays small (`clippy::result_large_err`).
+    /// Serde serializes the box transparently, so the JSON shape is unchanged.
+    pub error: Box<StructuredApiError>,
     pub code: String,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,11 +110,11 @@ impl ApiError {
     pub fn new(code: &str, error: impl Into<String>) -> Self {
         let message = error.into();
         Self {
-            error: StructuredApiError {
+            error: Box::new(StructuredApiError {
                 code: code.to_string(),
                 message: message.clone(),
                 details: None,
-            },
+            }),
             code: code.to_string(),
             message,
             details: None,
@@ -294,4 +296,56 @@ pub fn internal_error<E: std::fmt::Display + std::fmt::Debug>(
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(ApiError::internal_error(&e.to_string())),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// clippy's default `large-error-threshold` for `result_large_err`.
+    const CLIPPY_LARGE_ERROR_THRESHOLD: usize = 128;
+
+    /// Size of the `Err` type of a `Result`, so the test follows `ApiResult`'s
+    /// definition instead of restating it.
+    fn err_size<T, E>(_: std::marker::PhantomData<Result<T, E>>) -> usize {
+        std::mem::size_of::<E>()
+    }
+
+    #[test]
+    fn api_result_error_stays_below_clippy_threshold() {
+        let size = err_size(std::marker::PhantomData::<ApiResult<()>>);
+        assert!(
+            size < CLIPPY_LARGE_ERROR_THRESHOLD,
+            "ApiResult error is {size} bytes; must stay below {CLIPPY_LARGE_ERROR_THRESHOLD}"
+        );
+    }
+
+    #[test]
+    fn api_error_json_shape_is_unchanged() {
+        let err = ApiError::new("SPEC_NOT_FOUND", "Spec '018-foo' not found");
+        assert_eq!(
+            serde_json::to_value(&err).unwrap(),
+            json!({
+                "error": { "code": "SPEC_NOT_FOUND", "message": "Spec '018-foo' not found" },
+                "code": "SPEC_NOT_FOUND",
+                "message": "Spec '018-foo' not found",
+            })
+        );
+
+        let err = ApiError::invalid_request("bad").with_details(json!({ "field": "status" }));
+        assert_eq!(
+            serde_json::to_value(&err).unwrap(),
+            json!({
+                "error": {
+                    "code": "INVALID_REQUEST",
+                    "message": "bad",
+                    "details": { "field": "status" },
+                },
+                "code": "INVALID_REQUEST",
+                "message": "bad",
+                "details": { "field": "status" },
+            })
+        );
+    }
 }
