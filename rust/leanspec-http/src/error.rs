@@ -306,9 +306,15 @@ mod tests {
     /// clippy's default `large-error-threshold` for `result_large_err`.
     const CLIPPY_LARGE_ERROR_THRESHOLD: usize = 128;
 
+    /// Size of the `Err` type of a `Result`, so the test follows `ApiResult`'s
+    /// definition instead of restating it.
+    fn err_size<T, E>(_: std::marker::PhantomData<Result<T, E>>) -> usize {
+        std::mem::size_of::<E>()
+    }
+
     #[test]
     fn api_result_error_stays_below_clippy_threshold() {
-        let size = std::mem::size_of::<(StatusCode, Json<ApiError>)>();
+        let size = err_size(std::marker::PhantomData::<ApiResult<()>>);
         assert!(
             size < CLIPPY_LARGE_ERROR_THRESHOLD,
             "ApiResult error is {size} bytes; must stay below {CLIPPY_LARGE_ERROR_THRESHOLD}"
