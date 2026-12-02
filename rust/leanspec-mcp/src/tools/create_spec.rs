@@ -121,9 +121,6 @@ pub(super) fn json_to_field_value(
                     .collect::<Result<Vec<_>, _>>()?,
                 _ => return Err("expected string or array of strings".into()),
             };
-            if !*multi && strings.len() > 1 {
-                return Err("single-select field accepts only one value".into());
-            }
             if !*allow_custom && !options.is_empty() {
                 for s in &strings {
                     if !options.iter().any(|o| o.value == *s) {
@@ -135,7 +132,16 @@ pub(super) fn json_to_field_value(
                     }
                 }
             }
-            FieldValue::Strings(strings)
+            if *multi {
+                FieldValue::Strings(strings)
+            } else {
+                // Single-select values travel as `FieldValue::String`, the
+                // shape adapters emit on read and the CLI/HTTP write paths send.
+                let [single]: [String; 1] = strings
+                    .try_into()
+                    .map_err(|_| "single-select field accepts exactly one value".to_string())?;
+                FieldValue::String(single)
+            }
         }
         FieldKind::Checklist { .. } => {
             let arr = value
@@ -208,7 +214,37 @@ mod tests {
             dynamic: false,
         };
         let v = json_to_field_value(&kind, &json!("custom")).unwrap();
-        assert!(matches!(v, Some(FieldValue::Strings(_))));
+        assert!(matches!(v, Some(FieldValue::String(ref s)) if s == "custom"));
+    }
+
+    #[test]
+    fn single_select_normalises_to_string() {
+        let kind = FieldKind::Enum {
+            options: vec![EnumOption::simple("open", "Open")],
+            multi: false,
+            allow_custom: false,
+            dynamic: false,
+        };
+        for input in [json!("open"), json!(["open"])] {
+            let v = json_to_field_value(&kind, &input).unwrap();
+            assert!(matches!(v, Some(FieldValue::String(ref s)) if s == "open"));
+        }
+        for input in [json!([]), json!(["open", "open"])] {
+            let err = json_to_field_value(&kind, &input).unwrap_err();
+            assert!(err.contains("exactly one value"), "{err}");
+        }
+    }
+
+    #[test]
+    fn multi_select_keeps_string_list() {
+        let kind = FieldKind::Enum {
+            options: vec![],
+            multi: true,
+            allow_custom: true,
+            dynamic: false,
+        };
+        let v = json_to_field_value(&kind, &json!(["a"])).unwrap();
+        assert!(matches!(v, Some(FieldValue::Strings(ref s)) if s == &["a".to_string()]));
     }
 
     #[test]
