@@ -5,9 +5,11 @@ import type { Reference } from "./Reference";
 /**
  * A field value stored inside a [`SpecDoc`].
  *
- * [`FieldValue::Strings`] covers single-select (len 1), multi-select (len N),
- * and free-form string lists (tags). There is no `Null` variant: an absent
- * key in [`SpecDoc::fields`] means the field is not set. Use
- * [`UpdateRequest::clear`] to explicitly remove a field.
+ * Single-select enum values are carried as [`FieldValue::String`] (the shape
+ * every adapter emits on read). [`FieldValue::Strings`] covers multi-select
+ * and free-form string lists (tags); the markdown adapter also accepts a
+ * one-element `Strings` for a single-select field. There is no `Null`
+ * variant: an absent key in [`SpecDoc::fields`] means the field is not set.
+ * Use [`UpdateRequest::clear`] to explicitly remove a field.
  */
 export type FieldValue = { "kind": "string", "value": string } | { "kind": "number", "value": number } | { "kind": "bool", "value": boolean } | { "kind": "timestamp", "value": string } | { "kind": "strings", "value": Array<string> } | { "kind": "checklist", "value": Array<CompletableItem> } | { "kind": "references", "value": Array<Reference> };

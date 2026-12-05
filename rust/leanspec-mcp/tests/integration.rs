@@ -218,6 +218,101 @@ fn create_spec_with_invalid_status_returns_validation_error() {
     assert_eq!(error_code(&resp), "VALIDATION_FAILED");
 }
 
+fn field_value<'a>(doc: &'a Value, key: &str) -> &'a Value {
+    &doc["fields"][key]["value"]
+}
+
+fn readme(tmp: &TempDir, id: &str) -> String {
+    std::fs::read_to_string(tmp.path().join("specs").join(id).join("README.md"))
+        .expect("spec README on disk")
+}
+
+#[test]
+fn create_spec_persists_status_and_priority() {
+    let tmp = TempDir::new().unwrap();
+    let state = markdown_state(&tmp);
+
+    let resp = call_tool(
+        Arc::clone(&state),
+        "create_spec",
+        json!({
+            "title": "Example Feature",
+            "status": "planned",
+            "priority": "high"
+        }),
+    );
+    assert!(resp.error.is_none(), "{:?}", resp.error);
+    let created = structured(&resp);
+    assert_eq!(field_value(created, "status"), "planned");
+    assert_eq!(field_value(created, "priority"), "high");
+    let id = created["id"].as_str().unwrap().to_string();
+
+    // Re-read through a fresh tool call and from disk to prove persistence.
+    let resp = call_tool(Arc::clone(&state), "get_spec", json!({ "id": id }));
+    let fetched = structured(&resp);
+    assert_eq!(field_value(fetched, "status"), "planned");
+    assert_eq!(field_value(fetched, "priority"), "high");
+    let file = readme(&tmp, &id);
+    assert!(file.contains("status: planned"), "{file}");
+    assert!(file.contains("priority: high"), "{file}");
+}
+
+#[test]
+fn update_spec_persists_status_and_priority() {
+    let tmp = TempDir::new().unwrap();
+    let state = markdown_state(&tmp);
+
+    let resp = call_tool(
+        Arc::clone(&state),
+        "create_spec",
+        json!({ "title": "Example Feature", "status": "planned" }),
+    );
+    let id = structured(&resp)["id"].as_str().unwrap().to_string();
+
+    let resp = call_tool(
+        Arc::clone(&state),
+        "update_spec",
+        json!({ "id": id, "status": "in-progress", "priority": "critical" }),
+    );
+    assert!(resp.error.is_none(), "{:?}", resp.error);
+    let updated = structured(&resp);
+    assert_eq!(field_value(updated, "status"), "in-progress");
+    assert_eq!(field_value(updated, "priority"), "critical");
+
+    let resp = call_tool(Arc::clone(&state), "get_spec", json!({ "id": id }));
+    let fetched = structured(&resp);
+    assert_eq!(field_value(fetched, "status"), "in-progress");
+    assert_eq!(field_value(fetched, "priority"), "critical");
+    let file = readme(&tmp, &id);
+    assert!(file.contains("status: in-progress"), "{file}");
+    assert!(file.contains("priority: critical"), "{file}");
+}
+
+#[test]
+fn update_spec_with_invalid_enum_value_errors_and_leaves_file_untouched() {
+    let tmp = TempDir::new().unwrap();
+    let state = markdown_state(&tmp);
+
+    let resp = call_tool(
+        Arc::clone(&state),
+        "create_spec",
+        json!({ "title": "Example Feature", "status": "planned" }),
+    );
+    let id = structured(&resp)["id"].as_str().unwrap().to_string();
+    let before = readme(&tmp, &id);
+
+    for args in [
+        json!({ "id": id, "status": "not-a-real-status" }),
+        json!({ "id": id, "priority": "urgent-ish" }),
+        json!({ "id": id, "status": ["planned", "complete"] }),
+    ] {
+        let resp = call_tool(Arc::clone(&state), "update_spec", args.clone());
+        assert!(resp.error.is_some(), "expected error for {args}");
+        assert_eq!(error_code(&resp), "VALIDATION_FAILED", "{args}");
+    }
+    assert_eq!(readme(&tmp, &id), before);
+}
+
 #[test]
 fn validate_spec_on_non_markdown_adapter_is_refused() {
     let tmp = TempDir::new().unwrap();

@@ -649,14 +649,30 @@ pub fn umbrella_completion_for_docs(
     }
 }
 
+/// Read a single-select field. Accepts [`FieldValue::String`] (the canonical
+/// single-select shape) and, for tolerance, a one-element
+/// [`FieldValue::Strings`]. Any other shape is rejected so a value the caller
+/// supplied is never silently dropped.
+fn single_select<'a>(
+    fields: &'a HashMap<String, FieldValue>,
+    key: &str,
+) -> Result<Option<&'a str>, AdapterError> {
+    match fields.get(key) {
+        None => Ok(None),
+        Some(FieldValue::String(s)) => Ok(Some(s.as_str())),
+        Some(FieldValue::Strings(v)) if v.len() == 1 => Ok(Some(v[0].as_str())),
+        Some(other) => Err(AdapterError::InvalidField {
+            adapter: "markdown".into(),
+            reason: format!("field '{key}' expects a single string value, got {other:?}"),
+        }),
+    }
+}
+
 fn fields_to_frontmatter(
     fields: &HashMap<String, FieldValue>,
     links: &[ItemLink],
 ) -> Result<SpecFrontmatter, AdapterError> {
-    let status_str = fields
-        .get(field::STATUS)
-        .and_then(|v| v.as_str())
-        .unwrap_or("draft");
+    let status_str = single_select(fields, field::STATUS)?.unwrap_or("draft");
     let status = SpecStatus::from_str(status_str).map_err(|e| AdapterError::InvalidField {
         adapter: "markdown".into(),
         reason: e,
@@ -668,7 +684,7 @@ fn fields_to_frontmatter(
         .map(|s| s.to_string())
         .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d").to_string());
 
-    let priority = match fields.get(field::PRIORITY).and_then(|v| v.as_str()) {
+    let priority = match single_select(fields, field::PRIORITY)? {
         Some(p) => Some(
             SpecPriority::from_str(p).map_err(|e| AdapterError::InvalidField {
                 adapter: "markdown".into(),
@@ -823,14 +839,14 @@ fn fields_to_metadata_update(
 ) -> Result<MetadataUpdate, AdapterError> {
     let mut update = MetadataUpdate::new();
 
-    if let Some(FieldValue::String(v)) = fields.get(field::STATUS) {
+    if let Some(v) = single_select(fields, field::STATUS)? {
         let status = SpecStatus::from_str(v).map_err(|e| AdapterError::InvalidField {
             adapter: "markdown".into(),
             reason: e,
         })?;
         update = update.with_status(status);
     }
-    if let Some(FieldValue::String(v)) = fields.get(field::PRIORITY) {
+    if let Some(v) = single_select(fields, field::PRIORITY)? {
         let priority = SpecPriority::from_str(v).map_err(|e| AdapterError::InvalidField {
             adapter: "markdown".into(),
             reason: e,
@@ -1351,6 +1367,149 @@ mod tests {
             doc.field(field::TAGS).and_then(|v| v.as_strings()),
             Some(&["alpha".to_string()][..]),
         );
+    }
+
+    #[test]
+    fn create_and_update_accept_single_element_strings_for_enums() {
+        let tmp = TempDir::new().unwrap();
+        let specs = tmp.path().join("specs");
+        std::fs::create_dir_all(&specs).unwrap();
+        let adapter = MarkdownAdapter::new(&specs);
+
+        let mut fields = HashMap::new();
+        fields.insert(
+            field::STATUS.into(),
+            FieldValue::Strings(vec!["planned".into()]),
+        );
+        fields.insert(
+            field::PRIORITY.into(),
+            FieldValue::Strings(vec!["high".into()]),
+        );
+        let doc = adapter
+            .create(&CreateRequest {
+                slug: Some("example-feature".into()),
+                title: "Example Feature".into(),
+                schema_id: None,
+                fields,
+                links: vec![],
+            })
+            .unwrap();
+        assert_eq!(doc.field_str(field::STATUS), Some("planned"));
+        assert_eq!(doc.field_str(field::PRIORITY), Some("high"));
+
+        let mut fields = HashMap::new();
+        fields.insert(
+            field::STATUS.into(),
+            FieldValue::Strings(vec!["in-progress".into()]),
+        );
+        fields.insert(
+            field::PRIORITY.into(),
+            FieldValue::Strings(vec!["low".into()]),
+        );
+        let doc = adapter
+            .update(
+                &doc.id,
+                &UpdateRequest {
+                    fields,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(doc.field_str(field::STATUS), Some("in-progress"));
+        assert_eq!(doc.field_str(field::PRIORITY), Some("low"));
+    }
+
+    #[test]
+    fn update_rejects_unsupported_enum_shapes_and_values() {
+        let tmp = TempDir::new().unwrap();
+        let specs = tmp.path().join("specs");
+        std::fs::create_dir_all(&specs).unwrap();
+        write_spec(&specs, "001-test", "planned", None);
+        let adapter = MarkdownAdapter::new(&specs);
+
+        let cases = [
+            FieldValue::Strings(vec!["planned".into(), "complete".into()]),
+            FieldValue::Strings(vec![]),
+            FieldValue::Bool(true),
+            FieldValue::from("not-a-status"),
+        ];
+        for value in cases {
+            let mut fields = HashMap::new();
+            fields.insert(field::STATUS.into(), value.clone());
+            let err = adapter
+                .update(
+                    "001-test",
+                    &UpdateRequest {
+                        fields,
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, AdapterError::InvalidField { .. }),
+                "{value:?} -> {err:?}"
+            );
+        }
+        let doc = adapter.get("001-test").unwrap();
+        assert_eq!(doc.field_str(field::STATUS), Some("planned"));
+    }
+
+    #[test]
+    fn create_and_update_reject_bad_status_and_priority() {
+        let tmp = TempDir::new().unwrap();
+        let specs = tmp.path().join("specs");
+        std::fs::create_dir_all(&specs).unwrap();
+        write_spec(&specs, "001-test", "planned", Some("low"));
+        let adapter = MarkdownAdapter::new(&specs);
+
+        let bad = [
+            (field::STATUS, FieldValue::from("not-a-status")),
+            (field::STATUS, FieldValue::Strings(vec![])),
+            (field::PRIORITY, FieldValue::from("urgent-ish")),
+            (
+                field::PRIORITY,
+                FieldValue::Strings(vec!["low".into(), "high".into()]),
+            ),
+            (field::PRIORITY, FieldValue::Number(1.0)),
+        ];
+        for (key, value) in bad {
+            let mut fields = HashMap::new();
+            fields.insert(key.to_string(), value.clone());
+
+            let err = adapter
+                .create(&CreateRequest {
+                    slug: Some("example-feature".into()),
+                    title: "Example Feature".into(),
+                    schema_id: None,
+                    fields: fields.clone(),
+                    links: vec![],
+                })
+                .unwrap_err();
+            assert!(
+                matches!(err, AdapterError::InvalidField { .. }),
+                "create {key}={value:?} -> {err:?}"
+            );
+
+            let err = adapter
+                .update(
+                    "001-test",
+                    &UpdateRequest {
+                        fields,
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, AdapterError::InvalidField { .. }),
+                "update {key}={value:?} -> {err:?}"
+            );
+        }
+
+        // Nothing was created and the existing spec is unchanged.
+        let docs = adapter.list(&ListFilter::default()).unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].field_str(field::STATUS), Some("planned"));
+        assert_eq!(docs[0].field_str(field::PRIORITY), Some("low"));
     }
 
     #[test]
