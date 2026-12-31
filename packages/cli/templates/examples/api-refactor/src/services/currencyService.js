@@ -11,7 +11,7 @@ import fetch from 'node-fetch';
  */
 export async function convertCurrency(amount, from, to) {
   // Mock API endpoint (replace with real API in production)
-  const url = `https://api.exchangerate.host/convert?from=${from}&to=${to}&amount=${amount}`;
+  const url = `https://allratestoday.com/api/compat/exchangerate-host/convert?from=${from}&to=${to}&amount=${amount}`;
   
   try {
     const response = await fetch(url);
